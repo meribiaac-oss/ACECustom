@@ -3572,70 +3572,70 @@ namespace ACE.Server.WorldObjects
             // Item bounties stack to 1,000 (owner 2026-12-04) with ONE set of terms per stack: a merge keeps the target's kill
             // count and tier, so a bounty only joins the same terms (ItemBounties.StacksMatch). The client aims a loot or ground
             // pickup at a stack by wcid alone: one that stack can't take goes to a carried stack that can, else into a pack with
-            // a free slot as a stack of its own. Any other merge of different terms is refused, with the reason. A vendor's goods
-            // and a bad amount are left to the checks below
+            // a free slot as a stack of its own. A vendor's goods and a bad amount are left to the checks below
             if (!(sourceStackRootOwner is Vendor) && amount > 0 && amount <= sourceStack.StackSize
-                && (ItemBounties.IsBountyItem(sourceStack) || ItemBounties.IsBountyItem(targetStack))
-                && (!ItemBounties.StacksMatch(sourceStack, targetStack) || (targetStack.StackSize ?? 1) + amount > (targetStack.MaxStackSize ?? 1)))
+                && (ItemBounties.IsBountyItem(sourceStack) || ItemBounties.IsBountyItem(targetStack)))
             {
-                if (sourceStackRootOwner != this && targetStackRootOwner == this)
+                var route = RouteOneTermsMerge(sourceStackRootOwner == this, targetStackRootOwner == this,
+                    ItemBounties.StacksMatch(sourceStack, targetStack), (targetStack.StackSize ?? 1) + amount <= (targetStack.MaxStackSize ?? 1));
+                if (route == OneTermsMergeRoute.LootRedirect)
                 {
                     var matchingStack = ItemBounties.FindStackFor(this, sourceStack, amount);
                     if (matchingStack != null)
                         targetStack = matchingStack;
                     else
                     {
-                        var intoPack = PackForLootedBounty(targetStack);
-                        if (amount >= sourceStack.StackSize)
-                            HandleActionPutItemInContainer(mergeFromGuid, intoPack.Guid.Full);
-                        else
-                            HandleActionStackableSplitToContainer(mergeFromGuid, intoPack.Guid.Full, 0, amount);
+                        MoveStackInto(mergeFromGuid, sourceStack, PackForLootedBounty(targetStack), amount);
                         return;
                     }
                 }
-                else if (!ItemBounties.StacksMatch(sourceStack, targetStack))
+                else if (route == OneTermsMergeRoute.IntoTargetPack)
                 {
-                    Session.Network.EnqueueSend(new GameEventCommunicationTransientString(Session, "Those bounties have different terms, such as the kill count or tier, so they can't share a stack."));
-                    Session.Network.EnqueueSend(new GameEventInventoryServerSaveFailed(Session, mergeFromGuid, WeenieError.YouCannotMergeDifferentStacks));
-                    return;
+                    if (MoveIntoTargetPack(mergeFromGuid, sourceStack, targetStack, amount))
+                        return;
+                    if (!ItemBounties.StacksMatch(sourceStack, targetStack))
+                    {
+                        Session.Network.EnqueueSend(new GameEventCommunicationTransientString(Session, "Those bounties have different terms, such as the kill count or tier, so they can't share a stack."));
+                        Session.Network.EnqueueSend(new GameEventInventoryServerSaveFailed(Session, mergeFromGuid, WeenieError.YouCannotMergeDifferentStacks));
+                        return;
+                    }
+                    // the same terms with no room left and no pack to put it in: refused below, as for any full stack
                 }
-                // the same terms with no room left: refused below, as for any full stack
             }
 
             // Bags of Vengeance stack (owner 2026-12-12) with ONE species per stack: a merge keeps the target's, so a bag only
             // joins the same species (GearEssences.VengeanceStacksMatch). As for bounties, a loot or ground pickup the target
-            // can't take goes to a carried stack that can, else into a pack as a stack of its own; any other merge is refused
+            // can't take goes to a carried stack that can, else into a pack as a stack of its own
             if (!(sourceStackRootOwner is Vendor) && amount > 0 && amount <= sourceStack.StackSize
                 && (ACE.Server.Entity.GearEssences.IsVengeanceBag(sourceStack) || ACE.Server.Entity.GearEssences.IsVengeanceBag(targetStack)))
             {
                 ACE.Server.Entity.GearEssences.MakeVengeanceStackable(sourceStack);
                 ACE.Server.Entity.GearEssences.MakeVengeanceStackable(targetStack);
 
-                if (!ACE.Server.Entity.GearEssences.VengeanceStacksMatch(sourceStack, targetStack)
-                    || (targetStack.StackSize ?? 1) + amount > (targetStack.MaxStackSize ?? 1))
+                var route = RouteOneTermsMerge(sourceStackRootOwner == this, targetStackRootOwner == this,
+                    ACE.Server.Entity.GearEssences.VengeanceStacksMatch(sourceStack, targetStack), (targetStack.StackSize ?? 1) + amount <= (targetStack.MaxStackSize ?? 1));
+                if (route == OneTermsMergeRoute.LootRedirect)
                 {
-                    if (sourceStackRootOwner != this && targetStackRootOwner == this)
+                    var matchingBags = ACE.Server.Entity.GearEssences.FindVengeanceStackFor(this, sourceStack, amount);
+                    if (matchingBags != null)
+                        targetStack = matchingBags;
+                    else
                     {
-                        var matchingBags = ACE.Server.Entity.GearEssences.FindVengeanceStackFor(this, sourceStack, amount);
-                        if (matchingBags != null)
-                            targetStack = matchingBags;
-                        else
-                        {
-                            var intoPack = PackForLootedBounty(targetStack);
-                            if (amount >= sourceStack.StackSize)
-                                HandleActionPutItemInContainer(mergeFromGuid, intoPack.Guid.Full);
-                            else
-                                HandleActionStackableSplitToContainer(mergeFromGuid, intoPack.Guid.Full, 0, amount);
-                            return;
-                        }
+                        MoveStackInto(mergeFromGuid, sourceStack, PackForLootedBounty(targetStack), amount);
+                        return;
                     }
-                    else if (!ACE.Server.Entity.GearEssences.VengeanceStacksMatch(sourceStack, targetStack))
+                }
+                else if (route == OneTermsMergeRoute.IntoTargetPack)
+                {
+                    if (MoveIntoTargetPack(mergeFromGuid, sourceStack, targetStack, amount))
+                        return;
+                    if (!ACE.Server.Entity.GearEssences.VengeanceStacksMatch(sourceStack, targetStack))
                     {
                         Session.Network.EnqueueSend(new GameEventCommunicationTransientString(Session, "Those Bags of Vengeance name different monsters, so they can't share a stack."));
                         Session.Network.EnqueueSend(new GameEventInventoryServerSaveFailed(Session, mergeFromGuid, WeenieError.YouCannotMergeDifferentStacks));
                         return;
                     }
-                    // the same species with no room left: refused below, as for any full stack
+                    // the same species with no room left and no pack to put it in: refused below, as for any full stack
                 }
             }
 
@@ -3860,6 +3860,52 @@ namespace ACE.Server.WorldObjects
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// What a merge of one-terms stacks (item bounties, Bags of Vengeance) does when the client asks for it. The client asks
+        /// to merge whenever the pack it drops into already holds the same wcid, so a plain move between the player's own packs
+        /// arrives as a merge too (2026-12-18: a bag would not go into a pack holding a bag of another species).
+        /// </summary>
+        internal enum OneTermsMergeRoute
+        {
+            /// <summary>Same terms and room: an ordinary merge.</summary>
+            Merge,
+            /// <summary>A loot or ground pickup into the player's inventory: a carried stack that can take it, else a pack.</summary>
+            LootRedirect,
+            /// <summary>Anything else that can't merge: the item goes into the pack holding the stack, as a stack of its own.</summary>
+            IntoTargetPack,
+        }
+
+        internal static OneTermsMergeRoute RouteOneTermsMerge(bool sourceIsOurs, bool targetIsOurs, bool termsMatch, bool fits)
+        {
+            if (termsMatch && fits)
+                return OneTermsMergeRoute.Merge;
+            if (!sourceIsOurs && targetIsOurs)
+                return OneTermsMergeRoute.LootRedirect;
+            return OneTermsMergeRoute.IntoTargetPack;
+        }
+
+        /// <summary>Moves the whole stack, or splits off the amount, into a container (the pack, a chest).</summary>
+        private void MoveStackInto(uint itemGuid, WorldObject stack, Container into, int amount)
+        {
+            if (amount >= (stack.StackSize ?? 1))
+                HandleActionPutItemInContainer(itemGuid, into.Guid.Full);
+            else
+                HandleActionStackableSplitToContainer(itemGuid, into.Guid.Full, 0, amount);
+        }
+
+        /// <summary>
+        /// A one-terms stack that can't join the stack it was dropped on goes into the container holding that stack instead,
+        /// as a stack of its own: the move the player made. False when the stack is not in a container (on the ground), so
+        /// the caller refuses as before. A full pack fails the move as any move into a full pack does.
+        /// </summary>
+        private bool MoveIntoTargetPack(uint itemGuid, WorldObject stack, WorldObject target, int amount)
+        {
+            if (!(target?.Container is Container pack))
+                return false;
+            MoveStackInto(itemGuid, stack, pack, amount);
+            return true;
         }
 
         /// <summary>
